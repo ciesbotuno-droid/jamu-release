@@ -15,7 +15,7 @@ class UpdateService {
       final rc = FirebaseRemoteConfig.instance;
       await rc.setConfigSettings(RemoteConfigSettings(
         fetchTimeout: const Duration(seconds: 15),
-        minimumFetchInterval: const Duration(hours: 1),
+        minimumFetchInterval: Duration.zero,
       ));
       await rc.setDefaults(const {'min_version_code': 0, 'update_url': ''});
       await rc.fetchAndActivate();

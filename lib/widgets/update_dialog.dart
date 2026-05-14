@@ -31,47 +31,55 @@ class _UpdateDialogState extends State<UpdateDialog> {
       _progress = 0;
     });
 
-    _sub = OtaUpdate()
-        .execute(widget.updateUrl, destinationFilename: 'jamu_update.apk')
-        .listen(
-      (OtaEvent event) {
-        if (!mounted) return;
-        switch (event.status) {
-          case OtaStatus.DOWNLOADING:
-            setState(() {
-              _progress = (double.tryParse(event.value ?? '0') ?? 0) / 100;
-              _statusText = 'Mengunduh ${event.value ?? '0'}%';
-            });
-          case OtaStatus.INSTALLING:
-            setState(() => _statusText = 'Meluncurkan installer...');
-          case OtaStatus.ALREADY_RUNNING_ERROR:
-            setState(() {
-              _downloading = false;
-              _errorText = 'Unduhan sedang berjalan. Tunggu sebentar.';
-            });
-          case OtaStatus.PERMISSION_NOT_GRANTED_ERROR:
-            setState(() {
-              _downloading = false;
-              _errorText =
-                  'Izin install belum diberikan. Aktifkan "Sumber Tidak Dikenal" di Pengaturan.';
-            });
-          case OtaStatus.CHECKSUM_ERROR:
-          case OtaStatus.INTERNAL_ERROR:
-          case OtaStatus.DOWNLOAD_ERROR:
-            setState(() {
-              _downloading = false;
-              _errorText = 'Gagal mengunduh (${event.value}). Coba lagi.';
-            });
-        }
-      },
-      onError: (_) {
-        if (!mounted) return;
-        setState(() {
-          _downloading = false;
-          _errorText = 'Terjadi kesalahan. Periksa koneksi dan coba lagi.';
-        });
-      },
-    );
+    try {
+      _sub = OtaUpdate()
+          .execute(widget.updateUrl, destinationFilename: 'jamu_update.apk')
+          .listen(
+        (OtaEvent event) {
+          if (!mounted) return;
+          switch (event.status) {
+            case OtaStatus.DOWNLOADING:
+              setState(() {
+                _progress = (double.tryParse(event.value ?? '0') ?? 0) / 100;
+                _statusText = 'Mengunduh ${event.value ?? '0'}%';
+              });
+            case OtaStatus.INSTALLING:
+              setState(() => _statusText = 'Meluncurkan installer...');
+            case OtaStatus.ALREADY_RUNNING_ERROR:
+              setState(() {
+                _downloading = false;
+                _errorText = 'Unduhan sedang berjalan. Tunggu sebentar.';
+              });
+            case OtaStatus.PERMISSION_NOT_GRANTED_ERROR:
+              setState(() {
+                _downloading = false;
+                _errorText =
+                    'Izin install belum diberikan. Aktifkan "Sumber Tidak Dikenal" di Pengaturan.';
+              });
+            case OtaStatus.CHECKSUM_ERROR:
+            case OtaStatus.INTERNAL_ERROR:
+            case OtaStatus.DOWNLOAD_ERROR:
+              setState(() {
+                _downloading = false;
+                _errorText = 'Gagal mengunduh (${event.value}). Coba lagi.';
+              });
+          }
+        },
+        onError: (_) {
+          if (!mounted) return;
+          setState(() {
+            _downloading = false;
+            _errorText = 'Terjadi kesalahan. Periksa koneksi dan coba lagi.';
+          });
+        },
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _errorText = 'Gagal memulai unduhan: $e';
+      });
+    }
   }
 
   @override
