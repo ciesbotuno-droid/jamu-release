@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!--
+        external-files-path → Android/data/<package>/files/
+        Dibutuhkan oleh ota_update untuk menyimpan APK sebelum diinstall.
+    -->
+    <external-files-path name="apk_directory" path="." />
+</paths>

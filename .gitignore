@@ -1,0 +1,60 @@
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+pubspec.lock
+build/
+*.iml
+
+# Database & binary assets
+*.db
+*.db-shm
+*.db-wal
+ruvector.db
+.swarm/
+
+# Logs & crash dumps
+*.log
+android/hs_err_pid*.log
+android/replay_pid*.log
+android/.kotlin/
+
+# Screenshots / temp assets
+flutter_*.png
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Android
+android/.gradle/
+android/local.properties
+android/key.properties
+android/app/google-services.json
+
+# iOS
+ios/.symlinks/
+ios/Flutter/flutter_export_environment.sh
+ios/Flutter/App.framework
+ios/Flutter/Flutter.framework
+ios/Pods/
+ios/.flutter-plugins
+
+# macOS
+macos/Flutter/GeneratedPluginRegistrant.swift
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Codex / Claude / Agentic framework files (tidak perlu di repo app)
+.codex/
+.agents/
+.claude-flow/
+.claude/
+CLAUDE.local.md
+AGENTS.md

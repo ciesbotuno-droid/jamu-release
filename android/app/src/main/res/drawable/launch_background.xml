@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android native splash screen.
+  Shows the app icon centered on the dark-green brand background.
+  Displayed while Flutter engine initialises (before LoginScreen renders).
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Brand background colour -->
+    <item>
+        <color android:color="#1B4332"/>
+    </item>
+
+    <!-- App icon centred -->
+    <item>
+        <bitmap
+            android:gravity="center"
+            android:src="@mipmap/ic_launcher"/>
+    </item>
+
+</layer-list>
