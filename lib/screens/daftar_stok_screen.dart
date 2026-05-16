@@ -449,8 +449,14 @@ class _DaftarStokScreenState extends State<DaftarStokScreen> {
               dariGudang: dariGudang,
             );
 
+        // Tentukan koleksi tujuan dari kolom Lokasi.
+        // Backward-compat: jika kolom Lokasi tidak ada (file lama), fallback ke stokToko/stokGudang > 0.
+        final lokasi = (row['lokasi'] as String? ?? '').toLowerCase().trim();
+        final saveToToko = lokasi.isEmpty ? stokToko > 0 : lokasi == 'toko' || lokasi == 'toko+gudang';
+        final saveToGudang = lokasi.isEmpty ? stokGudang > 0 : lokasi == 'gudang' || lokasi == 'toko+gudang';
+
         // ── Upsert Toko: FULL replace (harga + unit + qty + dll) ──
-        if (stokToko > 0) {
+        if (saveToToko) {
           final existing = state.items.where((i) => i.nama.toLowerCase().trim() == nama.toLowerCase().trim()).firstOrNull;
           final id = existing?.id ?? _uuid.v4().replaceAll('-', '').substring(0, 12);
           // Pertahankan flag dariGudang dari item lama (kalau pernah dipindah dari gudang)
@@ -458,7 +464,7 @@ class _DaftarStokScreenState extends State<DaftarStokScreen> {
         }
 
         // ── Upsert Gudang: FULL replace ──
-        if (stokGudang > 0) {
+        if (saveToGudang) {
           final existing = state.itemsGudang.where((i) => i.nama.toLowerCase().trim() == nama.toLowerCase().trim()).firstOrNull;
           final id = existing?.id ?? _uuid.v4().replaceAll('-', '').substring(0, 12);
           await FirebaseService.saveItemGudang(buildItem(id, stokGudang, dariGudang: false));

@@ -263,11 +263,16 @@ class TransaksiModel {
   final List<TransaksiItemModel> items;
   final int total;
   final int dibayar;
-  final String metodeBayar; // 'tunai' | 'transfer' | 'hutang'
+  final String metodeBayar; // 'tunai' | 'transfer' | 'hutang' | 'pending'
   final String memberId;
   final String namaMember;
   final int? sisaHutangMember;
   final int diskon;
+  final String status;       // 'done' | 'pending' | 'cancelled'
+  final String cancelReason;
+  final String hutangBaruId; // hutang ID yang dibuat saat checkout (untuk reversal)
+  final bool isRetur;
+  final String returFromTxId; // ID transaksi asli yang diretur
 
   TransaksiModel({
     required this.id,
@@ -281,6 +286,11 @@ class TransaksiModel {
     this.namaMember = '',
     this.sisaHutangMember,
     this.diskon = 0,
+    this.status = 'done',
+    this.cancelReason = '',
+    this.hutangBaruId = '',
+    this.isRetur = false,
+    this.returFromTxId = '',
   });
 
   factory TransaksiModel.fromMap(Map<String, dynamic> map, String id) {
@@ -297,6 +307,11 @@ class TransaksiModel {
       namaMember: map['namaMember'] ?? '',
       sisaHutangMember: (map['sisaHutangMember'] as num?)?.toInt(),
       diskon: (map['diskon'] as num?)?.toInt() ?? 0,
+      status: map['status'] as String? ?? 'done',
+      cancelReason: map['cancelReason'] as String? ?? '',
+      hutangBaruId: map['hutangBaruId'] as String? ?? '',
+      isRetur: map['isRetur'] as bool? ?? false,
+      returFromTxId: map['returFromTxId'] as String? ?? '',
     );
   }
 
@@ -312,9 +327,19 @@ class TransaksiModel {
         'namaMember': namaMember,
         if (sisaHutangMember != null) 'sisaHutangMember': sisaHutangMember,
         if (diskon > 0) 'diskon': diskon,
+        'status': status,
+        if (cancelReason.isNotEmpty) 'cancelReason': cancelReason,
+        if (hutangBaruId.isNotEmpty) 'hutangBaruId': hutangBaruId,
+        if (isRetur) 'isRetur': true,
+        if (returFromTxId.isNotEmpty) 'returFromTxId': returFromTxId,
       };
 
   DateTime get dateTime => DateTime.fromMillisecondsSinceEpoch(ts);
+
+  // ── Status Transaksi ───────────────────────────────────────────────────────
+  bool get isPending => status == 'pending';
+  bool get isCancelled => status == 'cancelled';
+  bool get isDone => status == 'done';
 
   // ── Status Pembayaran ──────────────────────────────────────────────────────
   // Zero-Error Data Rule: TIDAK pernah dianggap Lunas jika dibayar < total

@@ -216,6 +216,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final stokAman = state.items.where((i) => i.qty > i.min).length;
     final avgPerTx = txHariIni.isEmpty ? 0 : pendapatan ~/ txHariIni.length;
 
+    int totalCash = 0;
+    int totalTransfer = 0;
+    for (var tx in txHariIni) {
+      if (tx.metodeBayar.toLowerCase().contains('tunai')) totalCash += tx.dibayar;
+      if (tx.metodeBayar.toLowerCase().contains('transfer')) totalTransfer += tx.dibayar;
+    }
+
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       // ── Hero Revenue Card ────────────────────────────────────────────────
       Container(
@@ -268,6 +275,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
             const SizedBox(height: 4),
             Text('Rata-rata Rp ${_rupiahD.format(avgPerTx)} / transaksi',
                 style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            Row(children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(color: Colors.white.withOpacity(0.15), borderRadius: BorderRadius.circular(6)),
+                child: Text('💵 Tunai: Rp ${_rupiahD.format(totalCash)}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(color: Colors.white.withOpacity(0.15), borderRadius: BorderRadius.circular(6)),
+                child: Text('📱 Non-Tunai: Rp ${_rupiahD.format(totalTransfer)}', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
+              ),
+            ]),
           ],
           const SizedBox(height: 18),
           Row(children: [

@@ -62,6 +62,7 @@ class _MainScreenState extends State<MainScreen> {
     if (perms.contains('gudang') && state.gudangEnabled) {
       menus.add(_MenuItem('pageAmbil',  '🏭', 'Gudang'));
     }
+    menus.add(_MenuItem('pageMember',  '👥', 'Member'));
     return menus.isEmpty ? [_MenuItem('pageKasir', '🛒', 'Kasir')] : menus;
   }
 

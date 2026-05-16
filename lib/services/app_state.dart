@@ -286,8 +286,11 @@ class AppState extends ChangeNotifier {
     return transaksi.where((t) => t.ts >= todayStart && t.ts < tomorrowStart).toList();
   }
 
-  int get pendapatanHariIni =>
-      transaksiHariIni.fold(0, (s, t) => s + t.dibayar);
+  int get pendapatanHariIni {
+    final done = transaksiHariIni.where((t) => t.isDone && !t.isRetur);
+    final retur = transaksiHariIni.where((t) => t.isDone && t.isRetur);
+    return done.fold(0, (s, t) => s + t.dibayar) - retur.fold(0, (s, t) => s + t.total);
+  }
 
   // Pengeluaran hari ini
   List<PengeluaranModel> get pengeluaranHariIni {

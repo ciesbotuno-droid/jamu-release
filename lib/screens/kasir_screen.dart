@@ -530,6 +530,7 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
   bool _bayarHutang = false;
   bool _bayarFull = true;
   bool _pakaiDiskon = false;
+  bool _bayarNanti = false;
   final _nominalCtrl = TextEditingController();
   final _diskonCtrl = TextEditingController();
   final Map<String, TextEditingController> _qtyCtrls = {};
@@ -675,6 +676,86 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
       sisaHutangTx = ((member.totalHutang - _nominalHutang) + sisaBaru).clamp(0, 999999999);
     }
 
+    // ── Bayar Nanti (Pending) branch ────────────────────────────────────────
+    if (_bayarNanti) {
+      final pendingTx = TransaksiModel(
+        id: txId,
+        namaUser: state.user ?? '-',
+        ts: now,
+        items: txItems,
+        total: _total,
+        dibayar: 0,
+        metodeBayar: 'pending',
+        memberId: _memberId ?? '',
+        namaMember: member?.nama ?? '',
+        diskon: _diskon,
+        status: 'pending',
+      );
+
+      state.setSyncing(true);
+      try {
+        final ok = await FirebaseService.checkConnection()
+            .timeout(const Duration(seconds: 6), onTimeout: () => false);
+        if (!ok) throw Exception('NoConnection');
+
+        final Map<String, int> totalDecPerItem = {};
+        for (final c in widget.cart) {
+          totalDecPerItem.update(c.item.id, (v) => v + c.qtyInPcs, ifAbsent: () => c.qtyInPcs);
+        }
+        List<Map<String, dynamic>> tokoUpdates = [];
+        for (final entry in totalDecPerItem.entries) {
+          final tokoMatch = state.items.where((i) => i.id == entry.key).firstOrNull;
+          if (tokoMatch != null) {
+            tokoUpdates.add({
+              'id': tokoMatch.id,
+              'qty': (tokoMatch.qty - entry.value).clamp(0, 999999),
+            });
+          }
+        }
+
+        await FirebaseService.processCheckout(
+          tx: pendingTx,
+          tokoUpdates: tokoUpdates,
+        ).timeout(const Duration(seconds: 5));
+
+        if (mounted) {
+          setState(() {
+            _done = true;
+            _saving = false;
+            _completedTx = pendingTx;
+          });
+        }
+      } catch (e) {
+        if (mounted) {
+          setState(() => _saving = false);
+          final s = e.toString();
+          if (s.contains('NoConnection') || s.contains('Timeout') || s.contains('TimeoutException')) {
+            showAppToast(context, '⚠️ Koneksi Server Gagal — transaksi DIBATALKAN. Coba lagi saat online.');
+          } else {
+            showAppToast(context, 'Terjadi kesalahan. Coba lagi.\n${s.split('\n').first}');
+          }
+        }
+      } finally {
+        state.setSyncing(false);
+      }
+      return;
+    }
+
+    // ── Bayar Sekarang (normal) branch ───────────────────────────────────────
+    HutangModel? hutangBaru;
+    String hutangBaruId = '';
+    if (sisa > 0 && member != null) {
+      hutangBaruId = _uuidK.v4().replaceAll('-', '').substring(0, 12);
+      hutangBaru = HutangModel(
+        id: hutangBaruId,
+        memberId: member.id,
+        namaMember: member.nama,
+        keterangan: 'Sisa transaksi kasir #${txId.substring(0, 6)}',
+        jumlah: sisa,
+        ts: now,
+      );
+    }
+
     final tx = TransaksiModel(
       id: txId,
       namaUser: state.user ?? '-',
@@ -687,6 +768,8 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
       namaMember: member?.nama ?? '',
       sisaHutangMember: sisaHutangTx,
       diskon: _diskon,
+      status: 'done',
+      hutangBaruId: hutangBaruId,
     );
 
     // Write to Firebase
@@ -721,7 +804,6 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
       }
 
       List<Map<String, dynamic>> hutangBayarList = [];
-      HutangModel? hutangBaru;
 
       if (member != null) {
         // Kurangi hutang jika bayar
@@ -734,7 +816,7 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
             if (remainingPayment <= 0) break;
             int payForThis = debt.sisaHutang < remainingPayment ? debt.sisaHutang : remainingPayment;
             bool newLunas = (debt.sisaHutang - payForThis) <= 0;
-            
+
             hutangBayarList.add({
               'id': debt.id,
               'bayar': payForThis,
@@ -742,19 +824,6 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
             });
             remainingPayment -= payForThis;
           }
-        }
-
-        // Tambah hutang jika ada sisa
-        if (sisa > 0) {
-          final hId = _uuidK.v4().replaceAll('-', '').substring(0, 12);
-          hutangBaru = HutangModel(
-            id: hId,
-            memberId: member.id,
-            namaMember: member.nama,
-            keterangan: 'Sisa transaksi kasir #${txId.substring(0, 6)}',
-            jumlah: sisa,
-            ts: now,
-          );
         }
       }
 
@@ -1340,9 +1409,50 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
             ),
           ],
 
+          // ── Toggle Bayar Nanti ──────────────────────────────────────────────
+          const SizedBox(height: 16),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: _bayarNanti ? AppColors.orange.withOpacity(0.06) : AppColors.surface,
+              border: Border.all(
+                color: _bayarNanti ? AppColors.orange : AppColors.border,
+                width: 1.5,
+              ),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(children: [
+              SizedBox(
+                height: 24,
+                width: 24,
+                child: Checkbox(
+                  value: _bayarNanti,
+                  activeColor: AppColors.orange,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+                  onChanged: (v) => setState(() => _bayarNanti = v ?? false),
+                ),
+              ),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Bayar Nanti (Pending)',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                  Text(
+                    'Stok langsung dikurangi, bayar dilakukan nanti melalui Riwayat',
+                    style: TextStyle(fontSize: 10, color: AppColors.text3),
+                  ),
+                ]),
+              ),
+            ]),
+          ),
+
           const SizedBox(height: 20),
           PrimaryButton(
-              label: _saving ? 'Memproses...' : '✅ Konfirmasi Transaksi',
+              label: _saving
+                  ? 'Memproses...'
+                  : _bayarNanti
+                      ? '💾 Simpan (Bayar Nanti)'
+                      : '✅ Konfirmasi Transaksi',
               onTap: _saving ? () {} : _confirm),
           const SizedBox(height: 8),
           PrimaryButton(label: 'Batal', onTap: () => Navigator.pop(context), color: AppColors.text2),
@@ -1582,15 +1692,16 @@ class _OmsetSheet extends StatelessWidget {
     final now = DateTime.now();
     final tglFormat = DateFormat('EEEE, d MMMM yyyy', 'id_ID').format(now);
     
-    final txList = state.transaksiHariIni;
+    // Hanya transaksi done dan bukan retur untuk breakdown
+    final txList = state.transaksiHariIni.where((t) => t.isDone && !t.isRetur).toList();
     final int totalOmset = state.pendapatanHariIni;
-    
+
     // Hitung per metode
     int totalCash = 0;
     int txCash = 0;
     int totalTransfer = 0;
     int txTransfer = 0;
-    
+
     for (var tx in txList) {
       if (tx.metodeBayar.toLowerCase().contains('tunai')) {
         totalCash += tx.dibayar;
@@ -2039,12 +2150,68 @@ class _RiwayatKasirTabState extends State<_RiwayatKasirTab> {
     return list.where((t) => _toDs(t.ts) == todayStr).toList();
   }
 
+  Future<void> _batalTransaksi(BuildContext context, AppState state, TransaksiModel tx) async {
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (ctx) => _BatalDialog(),
+    );
+    if (reason == null || reason.isEmpty) return;
+
+    // Build stockRestores
+    final stockRestores = <Map<String, dynamic>>[];
+    for (final item in tx.items) {
+      if (item.itemId.isEmpty || item.itemId == 'bayar_hutang') continue;
+      final stokItem = state.items.where((i) => i.id == item.itemId).firstOrNull;
+      if (stokItem == null) continue;
+      int qtyInPcs = item.qty;
+      if (stokItem.hasBigUnit && item.unit == stokItem.unitBesar) {
+        qtyInPcs = item.qty * (stokItem.isiPerBesar > 0 ? stokItem.isiPerBesar : 1);
+      }
+      stockRestores.add({'id': item.itemId, 'qty': qtyInPcs});
+    }
+
+    try {
+      await FirebaseService.cancelTransaksi(
+        txId: tx.id,
+        reason: reason,
+        stockRestores: stockRestores,
+        hutangBaruId: tx.hutangBaruId.isNotEmpty ? tx.hutangBaruId : null,
+      );
+      if (mounted) showAppToast(context, 'Transaksi berhasil dibatalkan');
+    } catch (e) {
+      if (mounted) showAppToast(context, 'Gagal membatalkan: $e');
+    }
+  }
+
+  void _openFinalizePending(BuildContext context, AppState state, TransaksiModel tx) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => _FinalizePendingSheet(tx: tx, state: state),
+    );
+  }
+
+  void _openRetur(BuildContext context, AppState state, TransaksiModel tx) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => _ReturSheet(tx: tx, state: state),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
     final role = state.role ?? 'karyawan';
     final list = _filtered(state.transaksi, state.user, role);
-    final totalPendapatan = list.fold(0, (s, t) => s + t.dibayar);
+    final totalPendapatan = list.where((t) => t.isDone && !t.isRetur).fold(0, (s, t) => s + t.dibayar)
+        - list.where((t) => t.isDone && t.isRetur).fold(0, (s, t) => s + t.total);
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(14, 14, 14, 90),
@@ -2082,12 +2249,22 @@ class _RiwayatKasirTabState extends State<_RiwayatKasirTab> {
             final tgl = DateFormat('d MMM yyyy, HH:mm', 'id_ID').format(d);
             final isOpen = _expanded.contains(tx.id);
             // Zero-Error Data Rule: gunakan isBayarSebagian (dibayar < total), bukan metodeBayar string
-            final isHutang = tx.isBayarSebagian;
+            final isHutang = tx.isBayarSebagian && tx.isDone;
+            final isCancelled = tx.isCancelled;
+            final isPending = tx.isPending;
+            final isRetur = tx.isRetur;
             return Container(
               margin: const EdgeInsets.only(bottom: 8),
               decoration: BoxDecoration(
-                color: AppColors.surface,
-                border: Border.all(color: AppColors.border, width: 1.5),
+                color: isCancelled ? AppColors.surface2 : AppColors.surface,
+                border: Border.all(
+                  color: isCancelled
+                      ? AppColors.border
+                      : isPending
+                          ? AppColors.orange
+                          : AppColors.border,
+                  width: 1.5,
+                ),
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Column(children: [
@@ -2099,24 +2276,72 @@ class _RiwayatKasirTabState extends State<_RiwayatKasirTab> {
                     child: Row(children: [
                       CircleAvatar(
                         radius: 18,
-                        backgroundColor: AppColors.primaryLight,
+                        backgroundColor: isCancelled ? AppColors.text3 : AppColors.primaryLight,
                         child: Text(tx.namaUser[0].toUpperCase(),
                             style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
                       ),
                       const SizedBox(width: 10),
                       Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(tx.namaUser, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                        Text(tx.namaUser,
+                            style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: isCancelled ? AppColors.text3 : AppColors.text)),
                         Text(tgl, style: const TextStyle(fontSize: 11, color: AppColors.text3)),
                         if (isHutang && tx.namaMember.isNotEmpty)
                           Text('Hutang: ${tx.namaMember}',
                               style: const TextStyle(fontSize: 11, color: AppColors.orange, fontWeight: FontWeight.w600)),
+                        if (isPending && tx.namaMember.isNotEmpty)
+                          Text('Member: ${tx.namaMember}',
+                              style: const TextStyle(fontSize: 11, color: AppColors.orange, fontWeight: FontWeight.w600)),
                       ])),
                       Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                         Text('Rp ${_rupiah.format(tx.total)}',
-                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800,
-                                color: isHutang && tx.dibayar < tx.total ? AppColors.orange : AppColors.primary)),
+                            style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: isCancelled
+                                    ? AppColors.text3
+                                    : isHutang && tx.dibayar < tx.total
+                                        ? AppColors.orange
+                                        : AppColors.primary)),
                         Row(children: [
-                          if (tx.isBayarSebagian)
+                          if (isPending)
+                            Container(
+                              margin: const EdgeInsets.only(right: 4),
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFfff8e1),
+                                border: Border.all(color: AppColors.orange, width: 1),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: const Text('PENDING',
+                                  style: TextStyle(fontSize: 8, fontWeight: FontWeight.w800, color: AppColors.orange)),
+                            ),
+                          if (isCancelled)
+                            Container(
+                              margin: const EdgeInsets.only(right: 4),
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: AppColors.surface3,
+                                border: Border.all(color: AppColors.text3, width: 1),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: const Text('BATAL',
+                                  style: TextStyle(fontSize: 8, fontWeight: FontWeight.w800, color: AppColors.text3)),
+                            ),
+                          if (isRetur)
+                            Container(
+                              margin: const EdgeInsets.only(right: 4),
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFfce4ec),
+                                border: Border.all(color: AppColors.red, width: 1),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: const Text('RETUR', style: TextStyle(fontSize: 8, fontWeight: FontWeight.w800, color: AppColors.red)),
+                            ),
+                          if (!isPending && !isCancelled && !isRetur && tx.isBayarSebagian)
                             Container(
                               margin: const EdgeInsets.only(right: 4),
                               padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
@@ -2125,9 +2350,13 @@ class _RiwayatKasirTabState extends State<_RiwayatKasirTab> {
                                 border: Border.all(color: AppColors.orange, width: 1),
                                 borderRadius: BorderRadius.circular(4),
                               ),
-                              child: const Text('BAYAR SEBAGIAN', style: TextStyle(fontSize: 8, fontWeight: FontWeight.w800, color: AppColors.orange)),
+                              child: const Text('BAYAR SEBAGIAN',
+                                  style: TextStyle(fontSize: 8, fontWeight: FontWeight.w800, color: AppColors.orange)),
                             ),
-                          Text(isOpen ? '▲' : '▼', style: const TextStyle(fontSize: 10, color: AppColors.primary)),
+                          Text(isOpen ? '▲' : '▼',
+                              style: TextStyle(
+                                  fontSize: 10,
+                                  color: isCancelled ? AppColors.text3 : AppColors.primary)),
                         ]),
                       ]),
                     ]),
@@ -2143,39 +2372,52 @@ class _RiwayatKasirTabState extends State<_RiwayatKasirTab> {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           const Text('Detail Item', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.text2)),
-                          GestureDetector(
-                            onTap: () async {
-                              int? sisa = tx.sisaHutangMember;
-                              if (sisa == null && tx.memberId.isNotEmpty) {
-                                final m = state.members.where((x) => x.id == tx.memberId).firstOrNull;
-                                // Hanya kirim sisaHutang ke struk jika memang ada hutang
-                                if (m != null && m.totalHutang > 0) sisa = m.totalHutang;
-                              }
-                              final ok = await PrintService.printStruk(tx: tx, sisaHutangMember: sisa);
-                              if (mounted) showAppToast(context, ok ? '✅ Struk dicetak' : '⚠️ Gagal mencetak');
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                              decoration: BoxDecoration(color: AppColors.primaryLight.withOpacity(0.15), borderRadius: BorderRadius.circular(6)),
-                              child: const Row(children: [
-                                Icon(Icons.print, size: 14, color: AppColors.primary),
-                                SizedBox(width: 4),
-                                Text('Cetak Struk', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.primary)),
-                              ]),
+                          if (!isCancelled && !isPending)
+                            GestureDetector(
+                              onTap: () async {
+                                int? sisa = tx.sisaHutangMember;
+                                if (sisa == null && tx.memberId.isNotEmpty) {
+                                  final m = state.members.where((x) => x.id == tx.memberId).firstOrNull;
+                                  if (m != null && m.totalHutang > 0) sisa = m.totalHutang;
+                                }
+                                final ok = await PrintService.printStruk(tx: tx, sisaHutangMember: sisa);
+                                if (mounted) showAppToast(context, ok ? 'Struk dicetak' : 'Gagal mencetak');
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                decoration: BoxDecoration(
+                                    color: AppColors.primaryLight.withOpacity(0.15),
+                                    borderRadius: BorderRadius.circular(6)),
+                                child: const Row(children: [
+                                  Icon(Icons.print, size: 14, color: AppColors.primary),
+                                  SizedBox(width: 4),
+                                  Text('Cetak Struk',
+                                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppColors.primary)),
+                                ]),
+                              ),
                             ),
-                          ),
                         ],
                       ),
                       const SizedBox(height: 8),
                       ...tx.items.map((item) => Padding(
                         padding: const EdgeInsets.symmetric(vertical: 5),
                         child: Row(children: [
-                          Text(item.emoji, style: const TextStyle(fontSize: 16)),
+                          Text(item.emoji,
+                              style: TextStyle(
+                                  fontSize: 16,
+                                  color: isCancelled ? AppColors.text3 : null)),
                           const SizedBox(width: 8),
-                          Expanded(child: Text('${item.nama} ×${item.qty}',
-                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
+                          Expanded(
+                              child: Text('${item.nama} x${item.qty}',
+                                  style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: isCancelled ? AppColors.text3 : AppColors.text))),
                           Text('Rp ${_rupiah.format(item.subtotal)}',
-                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.primary)),
+                              style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: isCancelled ? AppColors.text3 : AppColors.primary)),
                         ]),
                       )),
                       // ── Status Pembayaran (Format Consistency: selalu tampil) ──
@@ -2185,18 +2427,22 @@ class _RiwayatKasirTabState extends State<_RiwayatKasirTab> {
                         Text('Rp ${_rupiah.format(tx.total)}',
                             style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.text)),
                       ]),
-                      const SizedBox(height: 4),
-                      Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                        const Text('Dibayar', style: TextStyle(fontSize: 12, color: AppColors.text3)),
-                        Text('Rp ${_rupiah.format(tx.dibayar)}',
-                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.primary)),
-                      ]),
-                      if (tx.isBayarSebagian) ...[
+                      if (!isPending) ...[
                         const SizedBox(height: 4),
                         Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                          const Text('Sisa Hutang', style: TextStyle(fontSize: 12, color: AppColors.orange, fontWeight: FontWeight.w600)),
+                          const Text('Dibayar', style: TextStyle(fontSize: 12, color: AppColors.text3)),
+                          Text('Rp ${_rupiah.format(tx.dibayar)}',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.primary)),
+                        ]),
+                      ],
+                      if (tx.isBayarSebagian && tx.isDone) ...[
+                        const SizedBox(height: 4),
+                        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                          const Text('Sisa Hutang',
+                              style: TextStyle(fontSize: 12, color: AppColors.orange, fontWeight: FontWeight.w600)),
                           Text('Rp ${_rupiah.format(tx.sisaTagihan)}',
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.orange)),
+                              style: const TextStyle(
+                                  fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.orange)),
                         ]),
                       ],
                       const SizedBox(height: 6),
@@ -2205,14 +2451,105 @@ class _RiwayatKasirTabState extends State<_RiwayatKasirTab> {
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                           decoration: BoxDecoration(
-                            color: tx.isBayarSebagian ? AppColors.orange.withOpacity(0.1) : AppColors.green.withOpacity(0.1),
+                            color: isCancelled
+                                ? AppColors.text3.withOpacity(0.1)
+                                : isPending
+                                    ? AppColors.orange.withOpacity(0.1)
+                                    : tx.isBayarSebagian
+                                        ? AppColors.orange.withOpacity(0.1)
+                                        : AppColors.green.withOpacity(0.1),
                             borderRadius: BorderRadius.circular(6),
                           ),
-                          child: Text(tx.statusBayar,
-                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800,
-                                  color: tx.isBayarSebagian ? AppColors.orange : AppColors.green)),
+                          child: Text(
+                            isCancelled
+                                ? 'Dibatalkan'
+                                : isPending
+                                    ? 'Menunggu Bayar'
+                                    : tx.statusBayar,
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                color: isCancelled
+                                    ? AppColors.text3
+                                    : isPending
+                                        ? AppColors.orange
+                                        : tx.isBayarSebagian
+                                            ? AppColors.orange
+                                            : AppColors.green),
+                          ),
                         ),
                       ]),
+                      if (isCancelled && tx.cancelReason.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          const Text('Alasan: ',
+                              style: TextStyle(fontSize: 11, color: AppColors.text3)),
+                          Expanded(
+                            child: Text(tx.cancelReason,
+                                style: const TextStyle(fontSize: 11, color: AppColors.text3,
+                                    fontStyle: FontStyle.italic)),
+                          ),
+                        ]),
+                      ],
+                      // ── Action Buttons ──────────────────────────────────────
+                      if (isPending || (!isCancelled && !isRetur && role == 'owner') || (tx.isDone && !isRetur && role == 'owner')) ...[
+                        const SizedBox(height: 12),
+                        const Divider(height: 1),
+                        const SizedBox(height: 8),
+                        Row(children: [
+                          if (isPending) ...[
+                            Expanded(
+                              child: ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppColors.primary,
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(vertical: 10),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                  elevation: 0,
+                                ),
+                                onPressed: () => _openFinalizePending(context, state, tx),
+                                child: const Text('Edit & Bayar',
+                                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          if (!isCancelled && !isRetur)
+                            Expanded(
+                              child: TextButton(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: AppColors.red,
+                                  padding: const EdgeInsets.symmetric(vertical: 10),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                    side: const BorderSide(color: AppColors.red, width: 1),
+                                  ),
+                                ),
+                                onPressed: () => _batalTransaksi(context, state, tx),
+                                child: const Text('Batal Transaksi',
+                                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                              ),
+                            ),
+                        ]),
+                        // Retur: hanya untuk transaksi done biasa (bukan retur), owner only
+                        if (tx.isDone && !isRetur && role == 'owner') ...[
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              icon: const Icon(Icons.assignment_return_outlined, size: 16),
+                              label: const Text('Retur Barang', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppColors.orange,
+                                padding: const EdgeInsets.symmetric(vertical: 10),
+                                side: const BorderSide(color: AppColors.orange, width: 1.5),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                              ),
+                              onPressed: () => _openRetur(context, state, tx),
+                            ),
+                          ),
+                        ],
+                      ],
                     ]),
                   ),
               ]),
@@ -2274,6 +2611,569 @@ class _RiwayatKasirTabState extends State<_RiwayatKasirTab> {
           ),
         ],
       ]),
+    );
+  }
+}
+
+// ── Batal Dialog ─────────────────────────────────────────────────────────────
+
+class _BatalDialog extends StatefulWidget {
+  @override
+  State<_BatalDialog> createState() => _BatalDialogState();
+}
+
+class _BatalDialogState extends State<_BatalDialog> {
+  final _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Batal Transaksi', style: TextStyle(fontWeight: FontWeight.w700)),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Text('Stok akan dikembalikan. Masukkan alasan pembatalan:'),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _ctrl,
+          decoration: const InputDecoration(
+            hintText: 'Alasan (opsional)',
+            border: OutlineInputBorder(),
+          ),
+          autofocus: true,
+        ),
+      ]),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, null),
+          child: const Text('Tutup'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.red, foregroundColor: Colors.white),
+          onPressed: () => Navigator.pop(
+              context,
+              _ctrl.text.trim().isNotEmpty ? _ctrl.text.trim() : 'Dibatalkan'),
+          child: const Text('Konfirmasi Batal'),
+        ),
+      ],
+    );
+  }
+}
+
+// ── Finalize Pending Sheet ────────────────────────────────────────────────────
+
+class _FinalizePendingSheet extends StatefulWidget {
+  final TransaksiModel tx;
+  final AppState state;
+  const _FinalizePendingSheet({required this.tx, required this.state});
+
+  @override
+  State<_FinalizePendingSheet> createState() => _FinalizePendingSheetState();
+}
+
+class _FinalizePendingSheetState extends State<_FinalizePendingSheet> {
+  late List<_KItem> _cart;
+  final List<_SplitPay> _splits = [_SplitPay()];
+  String? _memberId;
+  bool _saving = false;
+  bool _done = false;
+  bool _showItemPicker = false;
+  final _diskonCtrl = TextEditingController();
+  bool _pakaiDiskon = false;
+  final Map<String, TextEditingController> _qtyCtrls = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _cart = [];
+    _memberId = widget.tx.memberId.isNotEmpty ? widget.tx.memberId : null;
+    for (final txItem in widget.tx.items) {
+      if (txItem.itemId == 'bayar_hutang') continue;
+      final stokItem = widget.state.items.where((i) => i.id == txItem.itemId).firstOrNull;
+      if (stokItem == null) continue;
+      final isEceran = stokItem.hasBigUnit ? txItem.unit == stokItem.unit : true;
+      _cart.add(_KItem(
+        item: stokItem,
+        qty: txItem.qty,
+        isEceran: isEceran,
+        harga: txItem.harga,
+      ));
+      _qtyCtrls['${txItem.itemId}_${isEceran ? "e" : "b"}'] =
+          TextEditingController(text: '${txItem.qty}');
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => _splits[0].ctrl.text = '$_cartTotal');
+    });
+  }
+
+  int get _cartTotal => _cart.fold(0, (s, c) => s + c.subtotal);
+  int get _diskon => _pakaiDiskon
+      ? (int.tryParse(_diskonCtrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0).clamp(0, _cartTotal)
+      : 0;
+  int get _total => (_cartTotal - _diskon).clamp(0, 999999999);
+  int get _totalBayar =>
+      _splits.fold(0, (s, sp) => s + (int.tryParse(sp.ctrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0));
+  int get _kembalian => _totalBayar > _total ? _totalBayar - _total : 0;
+  int get _sisa => _total > _totalBayar ? _total - _totalBayar : 0;
+
+  // Available qty for an item: current stok + qty already reserved in pending cart
+  int _availableQtyForItem(ItemModel item, bool isEceran) {
+    int reservedPcs = 0;
+    for (final txItem in widget.tx.items) {
+      if (txItem.itemId != item.id) continue;
+      if (txItem.itemId == 'bayar_hutang') continue;
+      final txIsEceran = item.hasBigUnit ? txItem.unit == item.unit : true;
+      reservedPcs += txIsEceran ? txItem.qty : txItem.qty * (item.isiPerBesar > 0 ? item.isiPerBesar : 1);
+    }
+    final effectiveStock = item.qty + reservedPcs;
+    return isEceran ? effectiveStock : effectiveStock ~/ (item.isiPerBesar > 0 ? item.isiPerBesar : 1);
+  }
+
+  @override
+  void dispose() {
+    for (var c in _qtyCtrls.values) { c.dispose(); }
+    _diskonCtrl.dispose();
+    for (var s in _splits) { s.dispose(); }
+    super.dispose();
+  }
+
+  Future<void> _confirm() async {
+    if (_saving || _cart.isEmpty) return;
+    final sisa = _sisa;
+    if (sisa > 0 && _memberId == null) {
+      showAppToast(context, 'Pilih member dulu karena ada sisa tagihan!');
+      return;
+    }
+    setState(() => _saving = true);
+    final state = widget.state;
+    final oldTx = widget.tx;
+
+    try {
+      final ok = await FirebaseService.checkConnection()
+          .timeout(const Duration(seconds: 6), onTimeout: () => false);
+      if (!ok) throw Exception('NoConnection');
+
+      // Old stock restores
+      final oldStockRestores = <Map<String, dynamic>>[];
+      for (final txItem in oldTx.items) {
+        if (txItem.itemId.isEmpty || txItem.itemId == 'bayar_hutang') continue;
+        final stokItem = state.items.where((i) => i.id == txItem.itemId).firstOrNull;
+        if (stokItem == null) continue;
+        final txIsEceran = stokItem.hasBigUnit ? txItem.unit == stokItem.unit : true;
+        int qtyInPcs = txIsEceran
+            ? txItem.qty
+            : txItem.qty * (stokItem.isiPerBesar > 0 ? stokItem.isiPerBesar : 1);
+        oldStockRestores.add({'id': txItem.itemId, 'qty': qtyInPcs});
+      }
+
+      // New stock decrements
+      final Map<String, int> totalDecPerItem = {};
+      for (final c in _cart) {
+        totalDecPerItem.update(c.item.id, (v) => v + c.qtyInPcs, ifAbsent: () => c.qtyInPcs);
+      }
+      final newStockDecrements =
+          totalDecPerItem.entries.map((e) => {'id': e.key, 'qty': e.value}).toList();
+
+      // Build member
+      MemberModel? member;
+      if (_memberId != null) {
+        member = state.members.where((m) => m.id == _memberId).firstOrNull;
+      }
+
+      // Build txItems
+      final txItems = _cart
+          .map((c) => TransaksiItemModel(
+                itemId: c.item.id,
+                nama: c.item.nama,
+                emoji: c.item.emoji,
+                unit: c.unitLabel,
+                qty: c.qty,
+                harga: c.harga,
+              ))
+          .toList();
+
+      // Metode
+      String metodes = _splits
+          .where((s) => (int.tryParse(s.ctrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0) > 0)
+          .map((s) => s.metode)
+          .toSet()
+          .join(', ');
+      if (sisa > 0) metodes = metodes.isEmpty ? 'hutang' : '$metodes, hutang';
+      if (metodes.isEmpty) metodes = 'tunai';
+
+      // Hutang baru jika ada sisa
+      HutangModel? hutangBaru;
+      String hutangBaruId = '';
+      if (sisa > 0 && member != null) {
+        hutangBaruId = _uuidK.v4().replaceAll('-', '').substring(0, 12);
+        hutangBaru = HutangModel(
+          id: hutangBaruId,
+          memberId: member.id,
+          namaMember: member.nama,
+          keterangan: 'Sisa transaksi kasir #${oldTx.id.substring(0, 6)}',
+          jumlah: sisa,
+          ts: DateTime.now().millisecondsSinceEpoch,
+        );
+      }
+
+      int? sisaHutangTx;
+      if (member != null) sisaHutangTx = sisa > 0 ? sisa : 0;
+
+      final newTx = TransaksiModel(
+        id: oldTx.id,
+        namaUser: oldTx.namaUser,
+        ts: oldTx.ts,
+        items: txItems,
+        total: _total,
+        dibayar: _totalBayar,
+        metodeBayar: metodes,
+        memberId: _memberId ?? '',
+        namaMember: member?.nama ?? '',
+        sisaHutangMember: sisaHutangTx,
+        diskon: _diskon,
+        status: 'done',
+        hutangBaruId: hutangBaruId,
+      );
+
+      await FirebaseService.finalizePending(
+        newTx: newTx,
+        oldStockRestores: oldStockRestores,
+        newStockDecrements: newStockDecrements,
+        hutangBaru: hutangBaru,
+      );
+
+      if (mounted) setState(() { _done = true; _saving = false; });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        final s = e.toString();
+        showAppToast(
+          context,
+          s.contains('NoConnection')
+              ? 'Koneksi gagal. Coba lagi saat online.'
+              : 'Error: ${s.split('\n').first}',
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_done) return _buildSuccess();
+    return _buildSheet();
+  }
+
+  Widget _buildSuccess() {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 28, 20, MediaQuery.of(context).viewInsets.bottom + 36),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const SheetHandle(),
+        const Text('✅', style: TextStyle(fontSize: 48)),
+        const SizedBox(height: 12),
+        const Text('Pembayaran Berhasil!',
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+        const SizedBox(height: 20),
+        PrimaryButton(label: 'Selesai', onTap: () => Navigator.pop(context)),
+      ]),
+    );
+  }
+
+  Widget _buildSheet() {
+    final state = widget.state;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(context).viewInsets.bottom + 36),
+      child: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const SheetHandle(),
+          const Text('Edit & Bayar (Pending)',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 14),
+
+          // Item list
+          ..._cart.map((c) {
+            final key = '${c.item.id}_${c.isEceran ? "e" : "b"}';
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(children: [
+                Text(c.item.emoji, style: const TextStyle(fontSize: 20)),
+                const SizedBox(width: 8),
+                Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(c.item.nama,
+                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                  Text('${c.unitLabel} · Rp ${_rupiah.format(c.harga)}',
+                      style: const TextStyle(fontSize: 11, color: AppColors.text3)),
+                ])),
+                Row(children: [
+                  _KQtyBtn(
+                      label: '−',
+                      onTap: () {
+                        if (c.qty <= 1) {
+                          setState(() {
+                            _cart.remove(c);
+                            _qtyCtrls.remove(key)?.dispose();
+                            if (_splits.length == 1) _splits[0].ctrl.text = '$_total';
+                          });
+                        } else {
+                          setState(() {
+                            c.qty--;
+                            _qtyCtrls[key]?.text = '${c.qty}';
+                            if (_splits.length == 1) _splits[0].ctrl.text = '$_total';
+                          });
+                        }
+                      }),
+                  SizedBox(
+                    width: 44,
+                    child: TextField(
+                      controller: _qtyCtrls[key],
+                      keyboardType: TextInputType.number,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(vertical: 6),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                      ),
+                      onSubmitted: (val) {
+                        final newQty = int.tryParse(val) ?? c.qty;
+                        final maxQ = _availableQtyForItem(c.item, c.isEceran);
+                        setState(() {
+                          c.qty = newQty.clamp(0, maxQ);
+                          _qtyCtrls[key]?.text = '${c.qty}';
+                          if (_splits.length == 1) _splits[0].ctrl.text = '$_total';
+                        });
+                      },
+                    ),
+                  ),
+                  _KQtyBtn(
+                      label: '+',
+                      onTap: () {
+                        final maxQ = _availableQtyForItem(c.item, c.isEceran);
+                        if (c.qty < maxQ) {
+                          setState(() {
+                            c.qty++;
+                            _qtyCtrls[key]?.text = '${c.qty}';
+                            if (_splits.length == 1) _splits[0].ctrl.text = '$_total';
+                          });
+                        } else {
+                          showAppToast(context, 'Stok ${c.item.nama} tidak cukup');
+                        }
+                      }),
+                ]),
+                const SizedBox(width: 8),
+                Text('Rp ${_rupiah.format(c.subtotal)}',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.primary)),
+              ]),
+            );
+          }),
+
+          // Tambah barang
+          const SizedBox(height: 8),
+          GestureDetector(
+            onTap: () => setState(() => _showItemPicker = !_showItemPicker),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                border: Border.all(color: AppColors.primary, width: 1.5),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(Icons.add, color: AppColors.primary, size: 18),
+                const SizedBox(width: 6),
+                Text(
+                  _showItemPicker ? 'Tutup Pilih Barang' : 'Tambah Barang',
+                  style: const TextStyle(
+                      color: AppColors.primary, fontWeight: FontWeight.w700, fontSize: 13),
+                ),
+              ]),
+            ),
+          ),
+
+          // Simple item picker
+          if (_showItemPicker) ...[
+            const SizedBox(height: 10),
+            Container(
+              height: 200,
+              decoration: BoxDecoration(
+                border: Border.all(color: AppColors.border),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: ListView.builder(
+                itemCount: state.items.length,
+                itemBuilder: (_, i) {
+                  final item = state.items[i];
+                  if (item.qty <= 0) return const SizedBox.shrink();
+                  return ListTile(
+                    leading: Text(item.emoji, style: const TextStyle(fontSize: 20)),
+                    title: Text(item.nama,
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    subtitle: Text(
+                        'Stok: ${item.qtyDisplay} · Rp ${_rupiah.format(item.hargaBesar)}',
+                        style: const TextStyle(fontSize: 11)),
+                    onTap: () {
+                      final idx = _cart.indexWhere(
+                          (c) => c.item.id == item.id && c.isEceran == true);
+                      if (idx >= 0) {
+                        final maxQ = _availableQtyForItem(item, true);
+                        if (_cart[idx].qty < maxQ) {
+                          setState(() {
+                            _cart[idx].qty++;
+                            _qtyCtrls['${item.id}_e']?.text = '${_cart[idx].qty}';
+                            if (_splits.length == 1) _splits[0].ctrl.text = '$_total';
+                          });
+                        } else {
+                          showAppToast(context, 'Stok tidak cukup');
+                        }
+                      } else {
+                        final maxQ = _availableQtyForItem(item, true);
+                        if (maxQ <= 0) {
+                          showAppToast(context, 'Stok habis');
+                          return;
+                        }
+                        final key = '${item.id}_e';
+                        setState(() {
+                          _cart.add(_KItem(
+                            item: item,
+                            qty: 1,
+                            isEceran: true,
+                            harga: item.hargaUntuk(
+                                isMember: _memberId != null, isEceran: true),
+                          ));
+                          _qtyCtrls[key] = TextEditingController(text: '1');
+                          if (_splits.length == 1) _splits[0].ctrl.text = '$_total';
+                        });
+                      }
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+
+          const Divider(height: 20),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            const Text('Total', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+            Text('Rp ${_rupiah.format(_total)}',
+                style: const TextStyle(
+                    fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.primary)),
+          ]),
+
+          // Payment section
+          const SizedBox(height: 16),
+          const Text('Pembayaran',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.text3)),
+          const SizedBox(height: 8),
+          ..._splits.asMap().entries.map((e) {
+            final s = e.value;
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(children: [
+                Expanded(
+                  flex: 2,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: AppColors.surface2,
+                      border: Border.all(color: AppColors.border, width: 1.5),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: DropdownButton<String>(
+                      value: s.metode,
+                      isExpanded: true,
+                      underline: const SizedBox(),
+                      items: const [
+                        DropdownMenuItem(value: 'tunai', child: Text('Tunai')),
+                        DropdownMenuItem(value: 'transfer', child: Text('Transfer')),
+                      ],
+                      onChanged: (v) => setState(() => s.metode = v ?? 'tunai'),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 3,
+                  child: TextField(
+                    controller: s.ctrl,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [CurrencyInputFormatter()],
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      prefixText: 'Rp ',
+                      isDense: true,
+                      contentPadding:
+                          const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                      filled: true,
+                      fillColor: AppColors.surface,
+                      border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(color: AppColors.border)),
+                    ),
+                  ),
+                ),
+              ]),
+            );
+          }),
+
+          if (_kembalian > 0) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppColors.green.withOpacity(0.1),
+                border: Border.all(color: AppColors.green, width: 1.5),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                const Text('Kembalian',
+                    style: TextStyle(color: AppColors.green, fontWeight: FontWeight.w700)),
+                Text('Rp ${_rupiah.format(_kembalian)}',
+                    style: const TextStyle(
+                        color: AppColors.green, fontWeight: FontWeight.w800, fontSize: 15)),
+              ]),
+            ),
+          ],
+          if (_sisa > 0) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppColors.orange.withOpacity(0.1),
+                border: Border.all(color: AppColors.orange, width: 1.5),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(children: [
+                const Icon(Icons.info_outline, color: AppColors.orange, size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Sisa Rp ${_rupiah.format(_sisa)} akan masuk Hutang Member',
+                    style: const TextStyle(
+                        color: AppColors.orange, fontWeight: FontWeight.w600, fontSize: 12),
+                  ),
+                ),
+              ]),
+            ),
+          ],
+
+          const SizedBox(height: 20),
+          PrimaryButton(
+            label: _saving ? 'Memproses...' : 'Konfirmasi Bayar',
+            onTap: _saving ? () {} : _confirm,
+          ),
+          const SizedBox(height: 8),
+          PrimaryButton(
+            label: 'Tutup',
+            onTap: () => Navigator.pop(context),
+            color: AppColors.text2,
+          ),
+        ]),
+      ),
     );
   }
 }
@@ -2661,6 +3561,230 @@ class _PrinterBadge extends StatelessWidget {
             connected ? 'Atur ›' : 'Hubungkan ›',
             style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color),
           ),
+        ]),
+      ),
+    );
+  }
+}
+
+// ── Retur Barang Sheet ────────────────────────────────────────────────────────
+
+class _ReturSheet extends StatefulWidget {
+  final TransaksiModel tx;
+  final AppState state;
+  const _ReturSheet({required this.tx, required this.state});
+
+  @override
+  State<_ReturSheet> createState() => _ReturSheetState();
+}
+
+class _ReturSheetState extends State<_ReturSheet> {
+  // Qty retur per item (key = itemId, value = qty dalam unit transaksi asli)
+  late Map<String, int> _returQty;
+  bool _saving = false;
+  bool _done = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _returQty = {};
+    for (final item in widget.tx.items) {
+      if (item.itemId.isEmpty || item.itemId == 'bayar_hutang') continue;
+      _returQty[item.itemId] = 0;
+    }
+  }
+
+  int get _totalRetur => widget.tx.items
+      .where((i) => i.itemId.isNotEmpty && i.itemId != 'bayar_hutang')
+      .fold(0, (s, i) => s + ((_returQty[i.itemId] ?? 0) * i.harga));
+
+  bool get _adaRetur => _returQty.values.any((q) => q > 0);
+
+  Future<void> _confirm() async {
+    if (_saving || !_adaRetur) return;
+    setState(() => _saving = true);
+    final state = widget.state;
+
+    try {
+      final ok = await FirebaseService.checkConnection()
+          .timeout(const Duration(seconds: 6), onTimeout: () => false);
+      if (!ok) throw Exception('NoConnection');
+
+      // Build retur items (hanya yang qty > 0)
+      final returItems = widget.tx.items
+          .where((i) => i.itemId.isNotEmpty && i.itemId != 'bayar_hutang' && (_returQty[i.itemId] ?? 0) > 0)
+          .map((i) => TransaksiItemModel(
+                itemId: i.itemId,
+                nama: i.nama,
+                emoji: i.emoji,
+                unit: i.unit,
+                qty: _returQty[i.itemId]!,
+                harga: i.harga,
+              ))
+          .toList();
+
+      // Stock restores: konversi ke Pcs
+      final stockRestores = <Map<String, dynamic>>[];
+      for (final i in returItems) {
+        final stokItem = state.items.where((s) => s.id == i.itemId).firstOrNull;
+        if (stokItem == null) continue;
+        final txIsEceran = stokItem.hasBigUnit ? i.unit == stokItem.unit : true;
+        final qtyInPcs = txIsEceran ? i.qty : i.qty * (stokItem.isiPerBesar > 0 ? stokItem.isiPerBesar : 1);
+        stockRestores.add({'id': i.itemId, 'qty': qtyInPcs});
+      }
+
+      final returId = _uuidK.v4().replaceAll('-', '').substring(0, 12);
+      final returTx = TransaksiModel(
+        id: returId,
+        namaUser: state.user ?? '-',
+        ts: DateTime.now().millisecondsSinceEpoch,
+        items: returItems,
+        total: _totalRetur,
+        dibayar: 0,
+        metodeBayar: 'retur',
+        memberId: widget.tx.memberId,
+        namaMember: widget.tx.namaMember,
+        status: 'done',
+        isRetur: true,
+        returFromTxId: widget.tx.id,
+      );
+
+      await FirebaseService.processRetur(
+        returTx: returTx,
+        stockRestores: stockRestores,
+      );
+
+      if (mounted) setState(() { _done = true; _saving = false; });
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        final s = e.toString();
+        showAppToast(context,
+            s.contains('NoConnection') ? '⚠️ Koneksi gagal. Coba lagi saat online.' : 'Error: $s');
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_done) {
+      return Padding(
+        padding: EdgeInsets.fromLTRB(20, 28, 20, MediaQuery.of(context).viewInsets.bottom + 36),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const SheetHandle(),
+          const Text('✅', style: TextStyle(fontSize: 48)),
+          const SizedBox(height: 12),
+          const Text('Retur Berhasil!', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 6),
+          Text('Stok dikembalikan · Rp ${_rupiah.format(_totalRetur)} dikurangkan dari omset',
+              style: const TextStyle(fontSize: 12, color: AppColors.text3), textAlign: TextAlign.center),
+          const SizedBox(height: 20),
+          PrimaryButton(label: 'Selesai', onTap: () => Navigator.pop(context)),
+        ]),
+      );
+    }
+
+    final items = widget.tx.items
+        .where((i) => i.itemId.isNotEmpty && i.itemId != 'bayar_hutang')
+        .toList();
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(context).viewInsets.bottom + 36),
+      child: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const SheetHandle(),
+          const Row(children: [
+            Text('↩️ ', style: TextStyle(fontSize: 22)),
+            Text('Retur Barang', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+          ]),
+          const SizedBox(height: 4),
+          Text('Transaksi #${widget.tx.id.substring(0, 6)} · ${DateFormat('d MMM yyyy, HH:mm', 'id_ID').format(widget.tx.dateTime)}',
+              style: const TextStyle(fontSize: 11, color: AppColors.text3)),
+          const SizedBox(height: 4),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: AppColors.orange.withOpacity(0.08),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: AppColors.orange.withOpacity(0.4)),
+            ),
+            child: const Text(
+              'Pilih barang yang rusak/dikembalikan. Stok otomatis dikembalikan dan omset dikurangi.',
+              style: TextStyle(fontSize: 11, color: AppColors.orange),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Daftar item dari transaksi asli
+          ...items.map((txItem) {
+            final returQ = _returQty[txItem.itemId] ?? 0;
+            return Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: returQ > 0 ? AppColors.red.withOpacity(0.04) : AppColors.surface,
+                border: Border.all(
+                  color: returQ > 0 ? AppColors.red.withOpacity(0.5) : AppColors.border,
+                  width: 1.5,
+                ),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(children: [
+                Text(txItem.emoji, style: const TextStyle(fontSize: 22)),
+                const SizedBox(width: 10),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(txItem.nama, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                  Text('${txItem.qty} ${txItem.unit} dibeli · Rp ${_rupiah.format(txItem.harga)}/${txItem.unit}',
+                      style: const TextStyle(fontSize: 11, color: AppColors.text3)),
+                ])),
+                const SizedBox(width: 8),
+                // Qty retur controls
+                Row(children: [
+                  _KQtyBtn(label: '−', onTap: () {
+                    if (returQ > 0) setState(() => _returQty[txItem.itemId] = returQ - 1);
+                  }),
+                  SizedBox(
+                    width: 36,
+                    child: Center(
+                      child: Text('$returQ',
+                          style: TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w800,
+                            color: returQ > 0 ? AppColors.red : AppColors.text3,
+                          )),
+                    ),
+                  ),
+                  _KQtyBtn(label: '＋', onTap: () {
+                    if (returQ < txItem.qty) setState(() => _returQty[txItem.itemId] = returQ + 1);
+                  }),
+                ]),
+              ]),
+            );
+          }),
+
+          if (_adaRetur) ...[
+            const Divider(height: 20),
+            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+              const Text('Total Nilai Retur', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+              Text('Rp ${_rupiah.format(_totalRetur)}',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.red)),
+            ]),
+            const SizedBox(height: 4),
+            const Text('Jumlah ini akan dikurangkan dari omset hari ini.',
+                style: TextStyle(fontSize: 11, color: AppColors.text3)),
+          ],
+
+          const SizedBox(height: 20),
+          PrimaryButton(
+            label: _saving
+                ? 'Memproses...'
+                : _adaRetur
+                    ? '✅ Konfirmasi Retur (Rp ${_rupiah.format(_totalRetur)})'
+                    : 'Pilih barang dulu',
+            onTap: _saving || !_adaRetur ? () {} : _confirm,
+            color: _adaRetur ? AppColors.red : AppColors.text3,
+          ),
+          const SizedBox(height: 8),
+          PrimaryButton(label: 'Batal', onTap: () => Navigator.pop(context), color: AppColors.text2),
         ]),
       ),
     );

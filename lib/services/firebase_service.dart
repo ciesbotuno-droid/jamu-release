@@ -156,6 +156,87 @@ class FirebaseService {
     }
   }
 
+  /// Batalkan transaksi: restore stok + mark cancelled + optional hapus hutang
+  static Future<void> cancelTransaksi({
+    required String txId,
+    required String reason,
+    required List<Map<String, dynamic>> stockRestores, // [{id: itemId, qty: qtyToRestore}]
+    String? hutangBaruId,
+  }) async {
+    try {
+      final batch = _db.batch();
+      batch.update(_db.collection('transaksi').doc(txId), {
+        'status': 'cancelled',
+        'cancelReason': reason,
+      });
+      for (final r in stockRestores) {
+        batch.update(_db.collection('items').doc(r['id'] as String),
+            {'qty': FieldValue.increment(r['qty'] as int)});
+      }
+      if (hutangBaruId != null && hutangBaruId.isNotEmpty) {
+        batch.delete(_db.collection('hutang').doc(hutangBaruId));
+      }
+      await batch.commit();
+    } catch (e) {
+      print('Firebase Error in cancelTransaksi: $e');
+      rethrow;
+    }
+  }
+
+  /// Finalisasi pending transaction: restore stok lama, apply stok baru, mark done
+  static Future<void> finalizePending({
+    required TransaksiModel newTx,
+    required List<Map<String, dynamic>> oldStockRestores, // qty to RESTORE (increment)
+    required List<Map<String, dynamic>> newStockDecrements, // qty to DEDUCT (decrement)
+    HutangModel? hutangBaru,
+    List<Map<String, dynamic>> hutangBayarList = const [],
+  }) async {
+    try {
+      final batch = _db.batch();
+      batch.set(_db.collection('transaksi').doc(newTx.id), newTx.toMap());
+      for (final r in oldStockRestores) {
+        batch.update(_db.collection('items').doc(r['id'] as String),
+            {'qty': FieldValue.increment(r['qty'] as int)});
+      }
+      for (final d in newStockDecrements) {
+        batch.update(_db.collection('items').doc(d['id'] as String),
+            {'qty': FieldValue.increment(-(d['qty'] as int))});
+      }
+      if (hutangBaru != null) {
+        batch.set(_db.collection('hutang').doc(hutangBaru.id), hutangBaru.toMap());
+      }
+      for (final h in hutangBayarList) {
+        batch.update(_db.collection('hutang').doc(h['id'] as String), {
+          'lunasBayar': FieldValue.increment(h['bayar'] as int),
+          'lunas': h['lunas'],
+        });
+      }
+      await batch.commit();
+    } catch (e) {
+      print('Firebase Error in finalizePending: $e');
+      rethrow;
+    }
+  }
+
+  /// Proses retur barang: simpan transaksi retur + kembalikan stok
+  static Future<void> processRetur({
+    required TransaksiModel returTx,
+    required List<Map<String, dynamic>> stockRestores, // [{id: itemId, qty: qtyInPcs}]
+  }) async {
+    try {
+      final batch = _db.batch();
+      batch.set(_db.collection('transaksi').doc(returTx.id), returTx.toMap());
+      for (final r in stockRestores) {
+        batch.update(_db.collection('items').doc(r['id'] as String),
+            {'qty': FieldValue.increment(r['qty'] as int)});
+      }
+      await batch.commit();
+    } catch (e) {
+      print('Firebase Error in processRetur: $e');
+      rethrow;
+    }
+  }
+
   // ── Member ─────────────────────────────────────────────────────────────────
 
   static Future<void> saveMember(MemberModel m) =>

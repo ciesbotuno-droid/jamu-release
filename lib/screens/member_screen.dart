@@ -179,6 +179,7 @@ class _MemberModal extends StatefulWidget {
 class _MemberModalState extends State<_MemberModal> {
   final _namaCtrl = TextEditingController();
   final _hpCtrl = TextEditingController();
+  final _hutangAwalCtrl = TextEditingController();
   bool _saving = false;
 
   @override
@@ -191,7 +192,7 @@ class _MemberModalState extends State<_MemberModal> {
   }
 
   @override
-  void dispose() { _namaCtrl.dispose(); _hpCtrl.dispose(); super.dispose(); }
+  void dispose() { _namaCtrl.dispose(); _hpCtrl.dispose(); _hutangAwalCtrl.dispose(); super.dispose(); }
 
   Future<void> _save() async {
     if (_saving) return;
@@ -199,12 +200,15 @@ class _MemberModalState extends State<_MemberModal> {
     if (nama.isEmpty) { showAppToast(context, 'Nama member wajib diisi!'); return; }
     setState(() => _saving = true);
 
+    final hutangAwalStr = _hutangAwalCtrl.text.replaceAll(RegExp(r'[^0-9]'), '');
+    final hutangAwal = int.tryParse(hutangAwalStr) ?? 0;
+
     final id = widget.member?.id ?? _uuidM.v4().replaceAll('-', '').substring(0, 12);
     final newMember = MemberModel(
       id: id,
       nama: nama,
       noHp: _hpCtrl.text.trim(),
-      totalHutang: widget.member?.totalHutang ?? 0,
+      totalHutang: widget.member?.totalHutang ?? hutangAwal,
     );
 
     // Optimistic: langsung tampilkan di list sebelum Firebase konfirmasi
@@ -216,7 +220,23 @@ class _MemberModalState extends State<_MemberModal> {
       Navigator.pop(context);
       showAppToast(context, widget.member != null ? 'Member diperbarui!' : 'Member ditambahkan!');
     }
+    
+    // Simpan member
     await FirebaseService.saveMember(newMember);
+
+    // Jika member baru dan ada hutang awal, buat riwayat HutangModel
+    if (widget.member == null && hutangAwal > 0) {
+      final hutangId = _uuidM.v4().replaceAll('-', '').substring(0, 12);
+      final hutangModel = HutangModel(
+        id: hutangId,
+        memberId: id,
+        namaMember: nama,
+        keterangan: 'Hutang Awal',
+        jumlah: hutangAwal,
+        ts: DateTime.now().millisecondsSinceEpoch,
+      );
+      await FirebaseService.saveHutang(hutangModel);
+    }
   }
 
   Future<void> _hapus() async {
@@ -246,6 +266,10 @@ class _MemberModalState extends State<_MemberModal> {
         AppTextField(label: 'Nama Member', controller: _namaCtrl, hint: 'cth. Budi Santoso'),
         const SizedBox(height: 12),
         AppTextField(label: 'No HP (opsional)', controller: _hpCtrl, hint: '08xxxxxxxxx', keyboardType: TextInputType.phone),
+        if (widget.member == null) ...[
+          const SizedBox(height: 12),
+          AppTextField(label: 'Hutang Awal (Opsional)', controller: _hutangAwalCtrl, hint: '0', keyboardType: TextInputType.number),
+        ],
         const SizedBox(height: 18),
         PrimaryButton(label: _saving ? 'Menyimpan...' : 'Simpan', onTap: _saving ? () {} : _save),
         if (widget.member != null) ...[
